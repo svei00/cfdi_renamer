@@ -331,9 +331,11 @@ borra ni se reescribe destructivamente, solo se anota.
 ### 5.0 Decisión de framework: Tkinter ahora, PySide6 como opción v2
 
 Confirmado con Svei (2026-07-11): **la v1 completa (Fases 0-4) se queda en
-Tkinter.** Razones: cero dependencias → exe de ~13 MB (PySide6 lo triplica y
-añade consideración LGPL para venta); el bug #12 es del layout, no del
-framework; y migrar de GUI ahora retrasaría todas las fases.
+Tkinter.** Razones: cero dependencias → exe de ~13 MB (PySide6 lo triplica el
+tamaño del exe, aunque su licencia LGPLv3 SÍ permite uso comercial gratuito —
+no hay costo de licencia, solo hay que incluir el aviso LGPL estándar en un
+about box); el bug #12 es del layout, no del framework; y migrar de GUI ahora
+retrasaría todas las fases sin darle nada nuevo al contador que recibe la app.
 
 **PySide6 queda como posible Fase 5 / v2 comercial** (dark mode nativo del OS,
 widgets más modernos) — la misma pregunta abierta que Svei tiene en
