@@ -24,10 +24,11 @@ import re
 import sys
 import json
 import math
+import traceback
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from datetime import datetime
-from tkinter import Tk, Button, Label, filedialog, Text, Scrollbar, Frame
+from tkinter import Tk, Button, Label, filedialog, messagebox, Text, Scrollbar, Frame
 from tkinter import ttk
 import tkinter as tk
 
@@ -68,6 +69,23 @@ def save_config(cfg):
             json.dump(cfg, f, indent=2)
     except Exception:
         pass
+
+
+def log_crash(context, exc):
+    """
+    Write the full error to a text file next to config.json.
+    This app runs windowed (no console window), so without this,
+    an unexpected error is invisible - it just looks like a click
+    that did nothing. This makes every failure diagnosable.
+    """
+    try:
+        crash_path = get_config_path().parent / 'last_error.txt'
+        with open(crash_path, 'w', encoding='utf-8') as f:
+            f.write(f"=== {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} - {context} ===\n")
+            f.write(traceback.format_exc())
+        return crash_path
+    except Exception:
+        return None
 
 
 class CFDIRenamer:
@@ -349,9 +367,42 @@ class RenamerGUI:
         self.selected_folder = None
 
     def select_folder(self):
+        # Bring the main window to the front first. On Windows, opening a
+        # native dialog from a window that lost focus (e.g. after the log
+        # was updated) can make the dialog appear behind everything or
+        # never get focus - it looks exactly like "the button did nothing".
+        self.root.lift()
+        self.root.focus_force()
+
         initial = self.selected_folder if self.selected_folder and os.path.isdir(self.selected_folder) else None
-        folder = filedialog.askdirectory(title="Select folder with PDF and XML files",
-                                         initialdir=initial)
+
+        try:
+            folder = filedialog.askdirectory(
+                title="Select folder with PDF and XML files",
+                initialdir=initial,
+                parent=self.root
+            )
+        except Exception as e:
+            # Some accented folder names (Nómina, Año, etc. - common in
+            # Nextcloud paths) can make Tk's initialdir choke. Retry once
+            # with no initialdir instead of leaving the user stuck.
+            log_crash("select_folder with initialdir", e)
+            try:
+                folder = filedialog.askdirectory(
+                    title="Select folder with PDF and XML files",
+                    parent=self.root
+                )
+            except Exception as e2:
+                log_crash("select_folder fallback", e2)
+                messagebox.showerror(
+                    "CFDI Renamer - Error",
+                    "Could not open the folder picker.\n\n"
+                    f"{e2}\n\n"
+                    "Details were saved to last_error.txt next to config.json "
+                    "(%APPDATA%\\CFDI_Renamer\\)."
+                )
+                return
+
         if folder:
             self.selected_folder = folder
             self.folder_label.config(text=folder, fg="black")
@@ -367,10 +418,27 @@ class RenamerGUI:
         self.log_text.insert(tk.END, "Processing files...\n\n")
         self.root.update()
 
-        result = self.renamer.process_folder(self.selected_folder)
+        try:
+            result = self.renamer.process_folder(self.selected_folder)
+        except Exception as e:
+            log_crash("process_files", e)
+            messagebox.showerror(
+                "CFDI Renamer - Error",
+                "Something went wrong while processing this folder.\n\n"
+                f"{e}\n\n"
+                "Details were saved to last_error.txt next to config.json "
+                "(%APPDATA%\\CFDI_Renamer\\). You can still pick a different "
+                "folder and try again."
+            )
+            self.log_text.delete(1.0, tk.END)
+            self.log_text.insert(tk.END, f"❌ ERROR: {e}\n\nSee last_error.txt for details.")
+            return
 
         self.log_text.delete(1.0, tk.END)
         self.log_text.insert(tk.END, result)
+        # Make sure the window (and the Select Folder button) keeps focus
+        # after the log updates, so the user can immediately pick another folder.
+        self.root.lift()
 
 
 def main():
