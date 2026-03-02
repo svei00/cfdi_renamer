@@ -71,6 +71,34 @@ def save_config(cfg):
         pass
 
 
+def truncate_path_for_display(path, max_chars=70):
+    """
+    Shorten a long folder path so it never forces the window layout to
+    overflow, while keeping the parts that actually matter: the drive
+    (where it starts) and the last folder(s) - the client/period, which
+    is what tells you which folder you actually picked.
+
+    This ONLY changes what is shown on screen. The real, full path is
+    always kept and used for processing, config.json, and the log file -
+    nothing about the app's behavior changes, only the label text.
+    """
+    if len(path) <= max_chars:
+        return path
+
+    parts = Path(path).parts
+    tail_parts = parts[-2:] if len(parts) >= 2 else parts[-1:]
+    tail = str(Path(*tail_parts))
+    head = parts[0] if parts else ''
+
+    candidate = f"{head}...{os.sep}{tail}"
+    if len(candidate) <= max_chars:
+        return candidate
+
+    # Even the last folder name(s) alone are too long - fall back to a
+    # plain "last N characters" cut so the button never gets pushed out.
+    return "..." + path[-(max_chars - 3):]
+
+
 def log_crash(context, exc):
     """
     Write the full error to a text file next to config.json.
@@ -306,11 +334,49 @@ class CFDIRenamer:
         return '\n'.join(self.log_entries)
 
 
+class Tooltip:
+    """
+    Small hover tooltip for a single widget. Used on the folder path
+    label: the label text is shortened to keep the window layout from
+    breaking (see truncate_path_for_display), so this is how the user
+    can still see the FULL path when they need to - just hover over it.
+    """
+    def __init__(self, widget):
+        self.widget = widget
+        self.text = ""
+        self.popup = None
+        widget.bind("<Enter>", self._show)
+        widget.bind("<Leave>", self._hide)
+
+    def set_text(self, text):
+        self.text = text
+
+    def _show(self, _event=None):
+        if not self.text or self.popup is not None:
+            return
+        x = self.widget.winfo_rootx()
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.popup = tk.Toplevel(self.widget)
+        self.popup.wm_overrideredirect(True)
+        self.popup.wm_geometry(f"+{x}+{y}")
+        Label(self.popup, text=self.text, background="#ffffe0",
+              relief='solid', borderwidth=1, font=("Consolas", 8),
+              padx=4, pady=2).pack()
+
+    def _hide(self, _event=None):
+        if self.popup is not None:
+            self.popup.destroy()
+            self.popup = None
+
+
 class RenamerGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("CFDI PDF/XML Renamer")
         self.root.geometry("800x600")
+        # Floor below which the layout is no longer usable - the window
+        # can be resized freely above this, but never shrinks past it.
+        self.root.minsize(640, 480)
         self.renamer = CFDIRenamer()
         self.config = load_config()
 
@@ -320,7 +386,8 @@ class RenamerGUI:
         last = self.config.get('last_folder')
         if last and os.path.isdir(last):
             self.selected_folder = last
-            self.folder_label.config(text=last, fg="black")
+            self.folder_label.config(text=truncate_path_for_display(last), fg="black")
+            self._folder_tooltip.set_text(last)
             self.process_button.config(state='normal')
 
     def create_widgets(self):
@@ -333,12 +400,19 @@ class RenamerGUI:
         folder_frame = Frame(self.root)
         folder_frame.pack(pady=20, padx=20, fill='x')
 
-        self.folder_label = Label(folder_frame, text="No folder selected", fg="gray")
-        self.folder_label.pack(side='left', padx=10)
-
+        # The button is packed FIRST so it always claims its space on the
+        # right edge, no matter how long the folder path label ends up
+        # being. The label is packed after with expand/fill so it takes
+        # whatever room is left instead of demanding its full natural
+        # width - that demand was what pushed the button off-screen with
+        # long Nextcloud-style paths.
         select_button = Button(folder_frame, text="Select Folder", command=self.select_folder,
                                bg="#4CAF50", fg="white", font=("Arial", 10, "bold"))
         select_button.pack(side='right')
+
+        self.folder_label = Label(folder_frame, text="No folder selected", fg="gray", anchor='w')
+        self.folder_label.pack(side='left', padx=10, fill='x', expand=True)
+        self._folder_tooltip = Tooltip(self.folder_label)
 
         self.process_button = Button(self.root, text="Process Files", command=self.process_files,
                                      bg="#2196F3", fg="white", font=("Arial", 12, "bold"),
@@ -405,7 +479,8 @@ class RenamerGUI:
 
         if folder:
             self.selected_folder = folder
-            self.folder_label.config(text=folder, fg="black")
+            self.folder_label.config(text=truncate_path_for_display(folder), fg="black")
+            self._folder_tooltip.set_text(folder)
             self.process_button.config(state='normal')
             self.config['last_folder'] = folder
             save_config(self.config)
