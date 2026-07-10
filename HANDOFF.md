@@ -120,6 +120,17 @@ Ordenados por impacto para distribución a terceros:
     vender, se necesita un `.ico` propio (además reduce falsos positivos de antivirus
     la firma consistente de metadata: `--version-file`).
 11. **Logs txt se acumulan** en la carpeta del usuario sin límite ni carpeta propia.
+12. **La GUI se descompone al redimensionar la ventana.** Causas raíz concretas en
+    `RenamerGUI`: (a) `geometry("800x600")` sin `root.minsize()` — se puede encoger
+    hasta recortar controles; (b) todo el layout es `pack()` vertical en orden de
+    creación, y pack recorta primero los widgets empacados al final: la etiqueta
+    informativa inferior desaparece y el log colapsa al achicar; (c) en
+    `folder_frame` el label de la ruta se empaca ANTES (side left) que el botón
+    "Select Folder" (side right), así que una ruta larga —las rutas Nextcloud
+    multi-cliente de Svei, mostradas desde el arranque por el last-path memory—
+    consume el ancho y **empuja el botón fuera de la ventana**; (d) sin manejo de
+    DPI: en pantallas con escalado 125/150% los widgets tk clásicos se ven
+    diminutos y desalineados. Diseño correctivo en §5.
 
 Lo que está BIEN y no hay que tocar: encoding utf-8 explícito en toda I/O,
 manejo de errores de parseo XML por archivo (un XML corrupto no tumba el batch),
@@ -315,7 +326,36 @@ borra ni se reescribe destructivamente, solo se anota.
 
 ---
 
-## 5. Roadmap por fases
+## 5. Diseño: GUI robusta (Tkinter, corrige bug #12)
+
+Reglas de layout para quien implemente — el objetivo es que la ventana sea
+usable desde 640×480 hasta maximizada en 4K con escalado:
+
+1. **Barra inferior primero.** Los widgets que deben sobrevivir siempre (botón de
+   proceso, botón de reversión, etiqueta de estado) se empacan con `side='bottom'`
+   ANTES que el área expandible del log, o se migra el root a `grid` con
+   `rowconfigure/columnconfigure` y weights (solo la fila del log con weight=1).
+   Cualquiera de las dos vale; grid es preferible porque la Fase 2 añade selector
+   de perfil y la Fase 3 el botón de reversión — con grid el orden de creación
+   deja de importar.
+2. **`root.minsize(640, 480)`** — el punto donde el layout deja de ser usable se
+   convierte en el piso físico de la ventana.
+3. **Ruta de carpeta con elipsis al centro.** El label de la ruta NUNCA debe
+   empujar al botón: botón con ancho fijo empacado primero; label truncado tipo
+   `D:\...\Cliente_X\Nomina\2026-07` conservando inicio y final de la ruta
+   (los últimos 2-3 segmentos son los informativos); ruta completa visible en
+   tooltip y en el log.
+4. **DPI awareness en Windows** al arrancar (SetProcessDpiAwareness vía ctypes,
+   con try/except para versiones viejas) y widgets `ttk` en lugar de tk clásico
+   donde exista equivalente — resuelve el desalineado en 125/150%.
+5. **El área de log es la única que crece.** Todo lo demás tiene tamaño natural.
+6. **Checklist de prueba de la fase:** 1366×768, 4K al 150%, ventana al minsize,
+   maximizada, y con una ruta Nextcloud de >100 caracteres cargada por el
+   last-path memory. El botón "Select Folder" debe ser clickeable en TODOS los casos.
+
+---
+
+## 6. Roadmap por fases
 
 Método de construcción: **incremental con checkpoints** en todas las fases —
 cada fase es una rama (`fase-0-docs`, `fase-1-motor`, …), se prueba local con
@@ -330,23 +370,32 @@ comentario de módulo.
 **Salida:** docs coinciden 100% con los archivos reales del repo; `git status`
 limpio de artefactos de build; ninguna feature nueva.
 
-### Fase 1 — Motor de nombrado extraído + log estructurado
+### Fase 1 — Motor de nombrado extraído + log estructurado + GUI estable
 Separar `cfdi_renamer.py` en módulos pequeños (SRP): extracción XML (incluir
-UUID y soporte de namespace cfd/3 y cfd/4), motor de nombrado que consume una
-definición declarativa de criterio, log JSON de sesión (§4.2), y GUI que solo
-orquesta. El preset de Svei queda expresado como dato, no como código. Corregir
-en el camino los bugs #1 (rollback de par), #2 (XML huérfanos) y #3 (stats).
+UUID y soporte de namespace cfd/3 y cfd/4 — bug #6), motor de nombrado que
+consume una definición declarativa de criterio, log JSON de sesión (§4.2) — los
+logs txt y JSON se mueven a la subcarpeta `_cfdi_renamer/` (bug #11) —, y GUI
+que solo orquesta. Al extraer la GUI como módulo se aplica el rediseño de
+layout de §5 (bug #12): es el momento natural porque el layout se está tocando
+de todas formas, y las Fases 2-3 construyen encima de esa base estable.
+El preset de Svei queda expresado como dato, no como código. Corregir en el
+camino los bugs #1 (rollback de par), #2 (XML huérfanos) y #3 (stats).
 **Salida:** comportamiento EXTERNO idéntico al actual (mismos nombres de archivo
-byte a byte, verificado con una carpeta de prueba), pero criterio como dato +
-log JSON escribiéndose en paralelo al txt.
+byte a byte, verificado con una carpeta de prueba), log JSON escribiéndose en
+paralelo al txt, y la checklist de resize de §5.6 pasada completa.
 
-### Fase 2 — Perfiles + criterio personalizado + validador
+### Fase 2 — Perfiles + criterio personalizado + validador + threading
 Modelo de perfiles en config.json (§3.1), editor GUI con preview en vivo (§3.5),
 validador de tres niveles (§3.4), sanitización Windows (§3.3), resolución
-automática de colisiones con UUID corto, idempotencia por UUID/log.
+automática de colisiones con UUID corto (bug #7), idempotencia por UUID/log
+(bug #4). Aquí también se mueve el procesamiento a un hilo de trabajo con cola
+de mensajes hacia el log de la GUI (bug #5): la ventana ya no se congela con
+carpetas grandes — se hace en esta fase y no en la 1 porque cambia el
+comportamiento percibido, y la Fase 1 exige comportamiento idéntico.
 **Salida:** un contador puede crear un perfil válido sin leer documentación
 técnica; el validador rechaza criterios no significativos con mensaje claro;
-el preset de fábrica intacto y por default.
+el preset de fábrica intacto y por default; procesar 2,000 pares no congela
+la ventana.
 
 ### Fase 3 — Reversión vía log
 Diálogo de sesiones, reversión total y parcial, los cinco casos borde de §4.4,
@@ -362,9 +411,32 @@ sección de instalación para terceros en el README. Opcional si se decide VENDE
 **Salida:** un `CFDI_Renamer.exe` que un contador instala y usa sin tocar nada
 más; checklist de máquina limpia pasada.
 
+### Trazabilidad: cada hallazgo de §1.4 tiene fase asignada
+
+| # | Hallazgo | Fase | Por qué ahí |
+|---|---|---|---|
+| 8 | Typo `buitld_exe.py` / referencia rota en setup.md | **0** | Housekeeping puro, cero riesgo |
+| 9 | Sin `.gitignore` | **0** | Ídem |
+| 1 | Sin rollback en rename parcial | **1** | Corrección de motor; no cambia nombres producidos |
+| 2 | XMLs huérfanos invisibles | **1** | Ídem (solo añade warnings) |
+| 3 | Stats pares vs archivos | **1** | Ídem |
+| 6 | Solo CFDI 4.0 (falta cfd/3) | **1** | Vive en el extractor XML que la fase reescribe |
+| 11 | Logs txt acumulándose sueltos | **1** | Se resuelve al crear `_cfdi_renamer/` para el log JSON |
+| 12 | GUI se descompone al redimensionar | **1** | El layout se rediseña (§5) al extraer la GUI como módulo; Fases 2-3 construyen encima |
+| 4 | Idempotencia por regex acoplada | **2** | Requiere log JSON (F1) + noción de perfil (F2) |
+| 5 | GUI congelada durante proceso | **2** | Threading cambia comportamiento percibido; F1 exige comportamiento idéntico |
+| 7 | Colisiones mismo RFC+periodo sin resolver | **2** | La resolución automática usa UUID corto del sistema de criterios |
+| 10 | Sin icono / metadata del exe | **4** | Es empaquetado, no funcionalidad |
+
+Regla de oro del orden: **F0 no toca código, F1 no cambia comportamiento
+externo, F2 es donde el comportamiento nuevo aparece, F3 depende del log de F1,
+F4 solo empaca lo ya probado.** Si durante la implementación un fix parece
+"caber" en una fase anterior a la asignada, la tabla gana: mover trabajo hacia
+adelante rompe el criterio de salida de la fase.
+
 ---
 
-## 6. Reglas para quien implemente (Sonnet 5 / Opus 4.8)
+## 7. Reglas para quien implemente (Sonnet 5 / Opus 4.8)
 
 **Estilo de código de Svei — obligatorio:**
 - Funciones pequeñas de propósito único.
