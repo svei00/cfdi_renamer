@@ -328,7 +328,29 @@ borra ni se reescribe destructivamente, solo se anota.
 
 ## 5. Diseño: GUI robusta (Tkinter, corrige bug #12)
 
-Reglas de layout para quien implemente — el objetivo es que la ventana sea
+### 5.0 Decisión de framework: Tkinter ahora, PySide6 como opción v2
+
+Confirmado con Svei (2026-07-11): **la v1 completa (Fases 0-4) se queda en
+Tkinter.** Razones: cero dependencias → exe de ~13 MB (PySide6 lo triplica y
+añade consideración LGPL para venta); el bug #12 es del layout, no del
+framework; y migrar de GUI ahora retrasaría todas las fases.
+
+**PySide6 queda como posible Fase 5 / v2 comercial** (dark mode nativo del OS,
+widgets más modernos) — la misma pregunta abierta que Svei tiene en
+`importar_xml_a_contabilidad`; conviene decidirlas juntas cuando llegue el momento.
+
+**Regla de frontera GUI-agnóstica (no negociable, se verifica en cada fase):**
+los módulos de lógica —extractor XML, motor de nombrado, perfiles, validador,
+log de sesión, reversión— **jamás importan tkinter** ni ningún otro toolkit.
+Se comunican con la GUI solo mediante funciones puras, dicts/dataclasses y
+callbacks/colas de mensajes de texto plano. La GUI es una cáscara que llama al
+motor; nunca al revés. Prueba de fuego: debe ser posible correr un renombrado
+completo desde un script de consola sin abrir ventana alguna. Si eso se cumple,
+cambiar Tkinter por PySide6 en v2 es reescribir UN módulo, no la app.
+
+### 5.1 Reglas de layout
+
+Para quien implemente — el objetivo es que la ventana sea
 usable desde 640×480 hasta maximizada en 4K con escalado:
 
 1. **Barra inferior primero.** Los widgets que deben sobrevivir siempre (botón de
@@ -411,6 +433,14 @@ sección de instalación para terceros en el README. Opcional si se decide VENDE
 **Salida:** un `CFDI_Renamer.exe` que un contador instala y usa sin tocar nada
 más; checklist de máquina limpia pasada.
 
+### Fase 5 (opcional, v2 comercial) — Migración a PySide6
+Solo si la app se vende y el pulido visual lo justifica. Gracias a la regla de
+frontera de §5.0, consiste en reescribir únicamente el módulo GUI; motor,
+perfiles, validador, log y reversión no se tocan. Decidir junto con la misma
+pregunta abierta de `importar_xml_a_contabilidad` (Tkinter vs PySide6) — una
+sola decisión para ambas apps. **No es prerequisito de nada: la v1 Tkinter es
+un producto completo y distribuible.**
+
 ### Trazabilidad: cada hallazgo de §1.4 tiene fase asignada
 
 | # | Hallazgo | Fase | Por qué ahí |
@@ -454,4 +484,7 @@ deploy/release sin pasar por `main`.
 **Restricciones de diseño que NO se renegocian sin preguntarle a Svei:**
 anclaje en FechaFinalPago; auto-detección por PeriodicidadPago (nunca folio
 CONTPAQi); CURP/NSS excluidos; preset de fábrica no editable; nunca sobrescribir
-archivos; nunca fallar en silencio.
+archivos; nunca fallar en silencio; **frontera GUI-agnóstica de §5.0** (ningún
+módulo de lógica importa tkinter — el estilo "chitchat de salón de clases" del
+código debe leerse igual de claro en el motor que en la GUI, y el motor debe
+poder correr desde consola sin ventana).
