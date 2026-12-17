@@ -17,6 +17,19 @@ The period suffix is derived from nomina12:Receptor/@PeriodicidadPago
     05 Mensual    -> (no suffix)    RFC-YYYY-MM
     06 Bimestral  -> B              RFC-YYYY-MM-B
     99 / unknown  -> falls back to Q1/Q2 by day, logs a warning
+
+The SAT does NOT define a period suffix for extraordinary payrolls
+(TipoNomina = "E": aguinaldo, PTU, finiquito...). The SAT guide says an
+extraordinary payroll must use PeriodicidadPago = "99" (Otra periodicidad),
+which has no week/quincena rule. So we name extraordinary payrolls by WHAT
+they pay, using the perception key (TipoPercepcion):
+
+    clave 002 (Aguinaldo)          -> AG    RFC-YYYY-MM-AG
+    clave 003 (PTU)                -> PTU   RFC-YYYY-MM-PTU
+    clave 023 / 022 (finiquito)    -> FIN   RFC-YYYY-MM-FIN
+    any other extraordinary        -> EX    RFC-YYYY-MM-EX
+
+Month still comes from FechaFinalPago (fallback FechaPago), same anchor rule.
 """
 
 import os
@@ -43,8 +56,20 @@ PERIODICIDAD = {
     '10': 'decenal',
 }
 
-# Regex fragment matching any suffix this app produces (used for idempotency)
-SUFFIX_RE = r'(Q[12]|S[1-5]|C[1-3]|D[1-3]|J\d{2}|B)'
+# Regex fragment matching any suffix this app produces (used for idempotency).
+# Keep in sync with determine_suffix(): every suffix it can return must be here,
+# or a second run would not recognize its own files as already renamed.
+SUFFIX_RE = r'(Q[12]|S[1-5]|C[1-3]|D[1-3]|J\d{2}|B|AG|PTU|FIN|EX)'
+
+# Extraordinary payroll: SAT c_TipoPercepcion key -> filename suffix.
+# Order matters: the first key found in the receipt wins.
+EXTRA_PERCEPCION_SUFFIX = [
+    ('002', 'AG'),    # Gratificación Anual (Aguinaldo)
+    ('003', 'PTU'),   # Participación de los Trabajadores en las Utilidades
+    ('023', 'FIN'),   # Pagos por separación (finiquito / liquidación)
+    ('022', 'FIN'),   # Prima por antigüedad (normalmente va en el finiquito)
+]
+EXTRA_FALLBACK_SUFFIX = 'EX'  # Other extraordinary payroll with no known concept
 
 
 def get_config_path():
@@ -133,6 +158,19 @@ class CFDIRenamer:
             if nom_receptor is not None:
                 periodicidad_code = nom_receptor.get('PeriodicidadPago')
 
+            # TipoNomina (O = ordinaria, E = extraordinaria) lives on
+            # nomina12:Nomina. Extraordinary payrolls (aguinaldo, PTU,
+            # finiquito) are detected with it.
+            tipo_nomina = nomina.get('TipoNomina') if nomina is not None else None
+
+            # Perception keys (c_TipoPercepcion) tell us WHAT an extraordinary
+            # payroll pays: 002 = aguinaldo, 003 = PTU, 023 = separación...
+            claves_percepcion = [
+                percepcion.get('Clave')
+                for percepcion in root.findall('.//nomina12:Percepcion', namespaces)
+                if percepcion.get('Clave')
+            ]
+
             if not rfc:
                 return None, "RFC not found in XML"
             if not fecha_pago:
@@ -149,6 +187,8 @@ class CFDIRenamer:
                 'anchor': anchor,
                 'periodicidad_code': periodicidad_code,
                 'periodicidad': PERIODICIDAD.get(periodicidad_code),
+                'tipo_nomina': tipo_nomina,
+                'claves_percepcion': claves_percepcion,
             }, None
 
         except ET.ParseError as e:
@@ -156,15 +196,34 @@ class CFDIRenamer:
         except Exception as e:
             return None, f"Error reading XML: {str(e)}"
 
-    def determine_suffix(self, anchor_date, periodicidad):
+    def is_extraordinary(self, tipo_nomina, periodicidad_code):
+        """
+        True when the CFDI is an extraordinary payroll.
+        SAT marks it with TipoNomina = 'E'; the guide also requires
+        PeriodicidadPago = '99' (Otra periodicidad). We accept either signal
+        because some payroll systems only fill one of them right.
+        """
+        return tipo_nomina == 'E' or periodicidad_code == '99'
+
+    def determine_suffix(self, anchor_date, periodicidad, extraordinary=False, claves_percepcion=None):
         """
         Return (suffix, warning) for the given anchor date and period type.
         suffix may be '' (monthly). warning is None unless we had to fall back.
+
+        For extraordinary payrolls there is no week/quincena rule: the suffix
+        comes from the perception key (aguinaldo -> AG, PTU -> PTU...).
         """
         try:
             day = datetime.strptime(anchor_date, '%Y-%m-%d').day
         except Exception:
             return None, None
+
+        if extraordinary:
+            claves = set(claves_percepcion or [])
+            for clave, suffix in EXTRA_PERCEPCION_SUFFIX:
+                if clave in claves:
+                    return suffix, None
+            return EXTRA_FALLBACK_SUFFIX, 'extraordinary payroll without a known concept, named with generic suffix (EX)'
 
         if periodicidad == 'quincenal':
             return ('Q1' if 1 <= day <= 15 else 'Q2'), None
@@ -191,7 +250,12 @@ class CFDIRenamer:
             date_obj = datetime.strptime(data['anchor'], '%Y-%m-%d')
             year = date_obj.strftime('%Y')
             month = date_obj.strftime('%m')
-            suffix, warning = self.determine_suffix(data['anchor'], data['periodicidad'])
+            suffix, warning = self.determine_suffix(
+                data['anchor'],
+                data['periodicidad'],
+                extraordinary=self.is_extraordinary(data.get('tipo_nomina'), data.get('periodicidad_code')),
+                claves_percepcion=data.get('claves_percepcion'),
+            )
 
             if suffix is None:
                 return None, None
@@ -376,7 +440,7 @@ class RenamerGUI:
         scrollbar.config(command=self.log_text.yview)
 
         info = Label(self.root,
-                     text="Auto-detected: Q1/Q2 quincena · S1-S5 semana · C1-C3 catorcena · D1-D3 decena · J## diario · monthly = no suffix",
+                     text="Auto-detected: Q1/Q2 quincena · S1-S5 semana · C1-C3 catorcena · D1-D3 decena · J## diario · monthly = no suffix · extraordinary: AG aguinaldo · PTU · FIN finiquito · EX other",
                      font=("Arial", 8), fg="gray")
         info.pack(pady=5)
 

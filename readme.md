@@ -20,6 +20,8 @@ Rename Mexican payroll PDF and XML files based on RFC and payment date.
   | Mensual | *(none)* | `RFC-YYYY-MM` |
   | Bimestral | `B` | `RFC-YYYY-MM-B` |
   | Otra / missing | falls back to `Q1`/`Q2` and logs a warning | |
+  | Extraordinaria (TipoNomina `E` / Periodicidad `99`) | `AG` / `PTU` / `FIN` / `EX` | By perception key: 002 → `AG` (aguinaldo), 003 → `PTU`, 023/022 → `FIN` (finiquito), other → `EX` | |
+
 
 - Remembers the last folder used (stored in `%APPDATA%\CFDI_Renamer\config.json`)
 - Skips files already in correct format (any of the suffixes above)
@@ -38,6 +40,15 @@ RE_2105_Quincenal_2026_3_031_18E.xml
 ABCD010203347-2026-02-Q1.pdf
 ABCD010203347-2026-02-Q1.xml
 ```
+
+**Extraordinary payrolls:** The SAT has no period suffix for them. The SAT guide requires `TipoNomina="E"` and `PeriodicidadPago="99"` (Otra periodicidad), so the app names them by what they pay:
+```
+ABCD010203347-2025-12-AG.pdf      (aguinaldo, clave 002)
+ABCD010203347-2025-05-PTU.pdf     (PTU, clave 003)
+ABCD010203347-2025-08-FIN.pdf     (finiquito, clave 023/022)
+ABCD010203347-2025-06-EX.pdf      (other extraordinary)
+```
+The month still comes from `FechaFinalPago` (fallback `FechaPago`). If an extraordinary payroll keeps `PeriodicidadPago` `04`/`02`... but is marked `TipoNomina="E"`, it is still named as extraordinary.
 
 ## Requirements
 
