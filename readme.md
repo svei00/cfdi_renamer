@@ -70,9 +70,10 @@ Python is usually pre-installed. If not:
 ## How to Use
 
 ### Option 1: Double-click (Windows)
-1. Right-click `cfdi_renamer.py`
-2. Select "Open with" → "Python"
-3. GUI window opens automatically
+1. Double-click `run_renamer.vbs` (or `run_renamer.bat`). No console window opens.
+2. The GUI window opens automatically.
+
+You can also right-click `cfdi_renamer.py` → "Open with" → "Python".
 
 ### Option 2: Command line
 ```bash
@@ -94,6 +95,7 @@ chmod +x cfdi_renamer.py
    - Rename files to RFC-YYYY-MM-Q# format
    - Show results in the log window
 3. **Check the log** - A text file will be saved in the same folder
+4. **Revert Last Rename** (optional) - Restores the original names from the newest `rename_log_*.txt` in the folder. It never overwrites an existing file.
 
 ## Log File
 

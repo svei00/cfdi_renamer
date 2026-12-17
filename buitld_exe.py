@@ -44,9 +44,11 @@ def build_executable():
         "--onefile",                    # Single executable file
         "--windowed",                   # No console window (GUI only)
         "--name=CFDI_Renamer",         # Output name
-        "--icon=NONE",                  # No custom icon (you can add one later)
+        "--icon=icon.ico",              # Custom app icon
+        "--add-data=icon.ico;.",       # Also embed icon for the window title bar
+        "--add-data=icon.png;.",       # PNG icon for other platforms
         "--clean",                      # Clean build
-        "cfdi_renamer.py"              # Source file
+        "cfdi_renamer.py"               # Source file
     ]
     
     try:

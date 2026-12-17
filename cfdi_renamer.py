@@ -163,12 +163,16 @@ class CFDIRenamer:
             # finiquito) are detected with it.
             tipo_nomina = nomina.get('TipoNomina') if nomina is not None else None
 
-            # Perception keys (c_TipoPercepcion) tell us WHAT an extraordinary
-            # payroll pays: 002 = aguinaldo, 003 = PTU, 023 = separación...
+            # SAT perception type (c_TipoPercepcion) tells us WHAT an
+            # extraordinary payroll pays: 002 = aguinaldo, 003 = PTU,
+            # 023 = separación... It lives in the TipoPercepcion attribute.
+            # Do NOT use Clave: that is the payroll system's internal
+            # concept key (e.g. CONTPAQi uses 024 for Aguinaldo), not the
+            # SAT catalog code, and it differs per company.
             claves_percepcion = [
-                percepcion.get('Clave')
+                percepcion.get('TipoPercepcion')
                 for percepcion in root.findall('.//nomina12:Percepcion', namespaces)
-                if percepcion.get('Clave')
+                if percepcion.get('TipoPercepcion')
             ]
 
             if not rfc:
@@ -266,6 +270,171 @@ class CFDIRenamer:
             return f"{stem}.{extension}", warning
         except Exception:
             return None, None
+
+    @staticmethod
+    def receipt_status(folder, group):
+        """
+        Classify one receipt group (its PDF/XML entries from the log).
+
+        'pending'  = every new name exists and no old name exists -> safe to revert.
+        'done'     = every old name exists and no new name exists -> already reverted.
+        'conflict' = anything mixed (a file is missing, or an old name is taken).
+        """
+        news = [(folder / new).exists() for _, new in group]
+        olds = [(folder / old).exists() for old, _ in group]
+        if all(news) and not any(olds):
+            return 'pending'
+        if all(olds) and not any(news):
+            return 'done'
+        return 'conflict'
+
+    def count_pending_pairs(self, folder_path, pairs):
+        """Count files inside receipt groups that can be reverted safely."""
+        folder = Path(folder_path)
+        total = 0
+        for group in self.group_pairs_by_receipt(pairs):
+            if self.receipt_status(folder, group) == 'pending':
+                total += len(group)
+        return total
+
+    def find_revertable_log(self, folder_path):
+        """
+        Find the newest rename_log_*.txt that still has a complete receipt
+        to undo. Returns (log_path, pairs) with ALL pairs of that log, so
+        the revert can check and move each PDF/XML receipt together.
+        Already reverted logs are skipped. Returns (None, []) if none.
+        """
+        folder = Path(folder_path)
+        logs = sorted(folder.glob('rename_log_*.txt'), reverse=True)
+        for log_path in logs:
+            pairs = self.read_rename_pairs(log_path)
+            if self.count_pending_pairs(folder, pairs) > 0:
+                return log_path, pairs
+        return None, []
+
+    def read_rename_pairs(self, log_path):
+        """
+        Parse a rename log and return the pairs (old_name, new_name) in
+        the order they were renamed. Each line looks like:
+            ✓ RENAMED: old.pdf → new.pdf
+        Only lines with that exact shape are used; anything else is ignored.
+        """
+        pairs = []
+        try:
+            with open(log_path, 'r', encoding='utf-8') as f:
+                for line in f:
+                    line = line.strip()
+                    if not line.startswith('✓ RENAMED:') or ' → ' not in line:
+                        continue
+                    rest = line.split('✓ RENAMED:', 1)[1].strip()
+                    old_name, new_name = rest.split(' → ', 1)
+                    old_name, new_name = old_name.strip(), new_name.strip()
+                    if old_name and new_name:
+                        pairs.append((old_name, new_name))
+        except Exception:
+            return []
+        return pairs
+
+    @staticmethod
+    def group_pairs_by_receipt(pairs):
+        """
+        Group log entries into receipts by their original base name.
+        The PDF and XML of one receipt always share the original stem,
+        so they are reverted together or not at all. This avoids leaving
+        a PDF with its old name next to an XML with the new name.
+        """
+        groups = {}
+        for old_name, new_name in pairs:
+            key = Path(old_name).stem
+            groups.setdefault(key, []).append((old_name, new_name))
+        return list(groups.values())
+
+    def revert_last(self, folder_path):
+        """
+        Undo the most recent rename session in the folder that still has
+        files to restore.
+
+        Safety rules:
+        - Works from the rename_log_*.txt, the only record of old names.
+        - Groups PDF and XML per receipt and reverts each group together.
+        - Never overwrites: if an original name is already taken, or a
+          renamed file is missing, the whole receipt is skipped with a warning.
+        - If one file of a receipt fails mid-way, the files already moved
+          in that receipt are moved back to their new names (rollback).
+        - Skips logs whose files were already reverted.
+        """
+        folder = Path(folder_path)
+        log_entries = [f"=== CFDI Revert Log - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} ==="]
+        log_entries.append(f"Folder: {folder_path}")
+        log_entries.append("")
+
+        stats = {'reverted': 0, 'warnings': 0, 'errors': 0}
+        all_logs = sorted(folder.glob('rename_log_*.txt'))
+        source_log, pairs = self.find_revertable_log(folder)
+
+        if source_log is None:
+            if not all_logs:
+                log_entries.append("⚠ WARNING: No rename_log_*.txt found in this folder. Nothing to revert.")
+            else:
+                log_entries.append("⚠ WARNING: Every rename log in this folder is already reverted (or its renamed files are gone). Nothing to revert.")
+            log_entries.append("")
+            log_entries.append(f"Reverted: 0 files · Warnings: 1")
+            return '\n'.join(log_entries)
+
+        log_entries.append(f"Source log: {source_log.name}")
+        log_entries.append("")
+
+        # Reverse order: the last receipt renamed is the first one restored.
+        for group in reversed(self.group_pairs_by_receipt(pairs)):
+            status = self.receipt_status(folder, group)
+            if status == 'done':
+                # This receipt was already reverted in an earlier click.
+                continue
+            # The whole receipt must be reverted or none of it.
+            if status == 'conflict':
+                for old_name, new_name in group:
+                    if not (folder / new_name).exists():
+                        log_entries.append(f"⚠ WARNING: {new_name} - Renamed file not found, skipped")
+                        stats['warnings'] += 1
+                    if (folder / old_name).exists():
+                        log_entries.append(f"⚠ WARNING: {new_name} - Original name {old_name} already exists, skipped")
+                        stats['warnings'] += 1
+                continue
+
+            # Move the receipt files; roll back this receipt on failure.
+            moved = []
+            try:
+                for old_name, new_name in group:
+                    (folder / new_name).rename(folder / old_name)
+                    moved.append((old_name, new_name))
+                for old_name, new_name in group:
+                    log_entries.append(f"✓ REVERTED: {new_name} → {old_name}")
+                    stats['reverted'] += 1
+            except Exception as e:
+                for old_name, new_name in reversed(moved):
+                    try:
+                        (folder / old_name).rename(folder / new_name)
+                    except Exception:
+                        pass
+                log_entries.append(f"❌ ERROR: Failed to revert receipt - {str(e)} (partial changes rolled back)")
+                stats['errors'] += 1
+
+        log_entries.append("")
+        log_entries.append("=== SUMMARY ===")
+        log_entries.append(f"Reverted: {stats['reverted']} files")
+        log_entries.append(f"Warnings: {stats['warnings']}")
+        log_entries.append(f"Errors: {stats['errors']}")
+
+        revert_log_path = folder / f"revert_log_{datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        try:
+            with open(revert_log_path, 'w', encoding='utf-8') as f:
+                f.write('\n'.join(log_entries))
+            log_entries.append("")
+            log_entries.append(f"📄 Revert log saved to: {revert_log_path.name}")
+        except Exception as e:
+            log_entries.append(f"⚠ Could not save revert log file: {str(e)}")
+
+        return '\n'.join(log_entries)
 
     def process_folder(self, folder_path):
         """Process all PDF/XML pairs in the folder"""
@@ -374,6 +543,7 @@ class RenamerGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("CFDI PDF/XML Renamer")
+        self.apply_window_icon()
         self.root.geometry("800x600")
         # Floor below which the layout is no longer usable - the window
         # can be resized freely above this, but never shrinks past it.
@@ -389,6 +559,28 @@ class RenamerGUI:
             self.selected_folder = last
             self.folder_label.config(text=last, fg="black")
             self.process_button.config(state='normal')
+            self.revert_button.config(state='normal')
+
+    def apply_window_icon(self):
+        """
+        Show the app icon in the window title bar and taskbar.
+        icon.ico sits next to the script (or inside the PyInstaller exe);
+        if it is missing the app still runs with the default Tk icon.
+        """
+        base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent))
+        ico_path = base / 'icon.ico'
+        png_path = base / 'icon.png'
+        try:
+            if ico_path.exists():
+                self.root.iconbitmap(str(ico_path))
+        except Exception:
+            pass
+        try:
+            if png_path.exists():
+                self._icon_image = tk.PhotoImage(file=str(png_path))
+                self.root.iconphoto(True, self._icon_image)
+        except Exception:
+            pass
 
     def create_widgets(self):
         title = Label(self.root, text="CFDI PDF/XML Renamer", font=("Arial", 16, "bold"))
@@ -423,7 +615,14 @@ class RenamerGUI:
         self.process_button = Button(self.root, text="Process Files", command=self.process_files,
                                      bg="#2196F3", fg="white", font=("Arial", 12, "bold"),
                                      state='disabled', height=2)
-        self.process_button.pack(pady=10)
+        self.process_button.pack(pady=(10, 0))
+
+        # Secondary, visible button: undo the most recent rename session
+        # in the selected folder using its rename_log_*.txt.
+        self.revert_button = Button(self.root, text="Revert Last Rename", command=self.revert_files,
+                                    bg="#FF9800", fg="white", font=("Arial", 10, "bold"),
+                                    state='disabled')
+        self.revert_button.pack(pady=10)
 
         log_label = Label(self.root, text="Processing Log:", font=("Arial", 10, "bold"))
         log_label.pack(pady=(10, 5))
@@ -495,8 +694,55 @@ class RenamerGUI:
             self.selected_folder = folder
             self.folder_label.config(text=folder, fg="black")
             self.process_button.config(state='normal')
+            self.revert_button.config(state='normal')
             self.config['last_folder'] = folder
             save_config(self.config)
+
+    def revert_files(self):
+        if not self.selected_folder:
+            return
+
+        log_file, pending_pairs = self.renamer.find_revertable_log(self.selected_folder)
+        if log_file is None:
+            messagebox.showinfo(
+                "CFDI Renamer - Revert",
+                "No pending rename to revert.\n\n"
+                "There is no rename_log_*.txt with renamed files left in this folder."
+            )
+            return
+
+        pending_count = self.renamer.count_pending_pairs(self.selected_folder, pending_pairs)
+        confirm = messagebox.askyesno(
+            "CFDI Renamer - Revert",
+            f"Revert the rename session in:\n{log_file.name}\n\n"
+            f"{pending_count} files will get their original names back.\n"
+            "Existing files will never be overwritten. Continue?"
+        )
+        if not confirm:
+            return
+
+        self.log_text.delete(1.0, tk.END)
+        self.log_text.insert(tk.END, "Reverting files...\n\n")
+        self.root.update()
+
+        try:
+            result = self.renamer.revert_last(self.selected_folder)
+        except Exception as e:
+            log_crash("revert_files", e)
+            messagebox.showerror(
+                "CFDI Renamer - Error",
+                "Something went wrong while reverting this folder.\n\n"
+                f"{e}\n\n"
+                "Details were saved to last_error.txt next to config.json "
+                "(%APPDATA%\\CFDI_Renamer\\ )."
+            )
+            self.log_text.delete(1.0, tk.END)
+            self.log_text.insert(tk.END, f"❌ ERROR: {e}\n\nSee last_error.txt for details.")
+            return
+
+        self.log_text.delete(1.0, tk.END)
+        self.log_text.insert(tk.END, result)
+        self.root.lift()
 
     def process_files(self):
         if not self.selected_folder:
